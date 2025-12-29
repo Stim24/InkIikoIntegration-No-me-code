@@ -285,7 +285,7 @@ namespace InkIikoIntegration.Service.Services
                         try
                         {
                             var filename = Path.Combine("c:\\temp",
-                                $"warning{customer.Ogrn}_{DateTime.Now.ToString("yyyy-MM-dd")}.log");
+                                $"warning_{DateTime.Now.ToString("yyyy-MM-dd")}.log");
                             File.AppendAllText(filename, msg + Environment.NewLine);
                         }
                         catch (Exception e)
