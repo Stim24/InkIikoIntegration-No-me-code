@@ -1,0 +1,131 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProjectGuid>{2764238F-0023-4F5E-B7F5-78D722081CB2}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>InkIikoIntegration.Core</RootNamespace>
+    <AssemblyName>InkIikoIntegration.Core</AssemblyName>
+    <TargetFrameworkVersion>v4.7.2</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>bin\Debug\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="log4net, Version=2.0.15.0, Culture=neutral, PublicKeyToken=669e0ddf0bb1aa2a, processorArchitecture=MSIL">
+      <HintPath>..\packages\log4net.2.0.15\lib\net45\log4net.dll</HintPath>
+    </Reference>
+    <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
+      <HintPath>..\packages\Newtonsoft.Json.13.0.3\lib\net45\Newtonsoft.Json.dll</HintPath>
+    </Reference>
+    <Reference Include="System" />
+    <Reference Include="System.Configuration" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Web" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.Data.DataSetExtensions" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Async\SimpleThreadState.cs" />
+    <Compile Include="Configuration\CustomerLoadPointCollection.cs" />
+    <Compile Include="Configuration\CustomerLoadPointConfigurationElement.cs" />
+    <Compile Include="Configuration\LoadPointConfigurationElementBase.cs" />
+    <Compile Include="Configuration\ServiceConfiguration.cs" />
+    <Compile Include="Configuration\ServiceConfigurationSection.cs" />
+    <Compile Include="Configuration\ShiftReportLoadPointConfigurationElement.cs" />
+    <Compile Include="Exceptions\CloudApiException.cs" />
+    <Compile Include="Extensions\StringExtensions.cs" />
+    <Compile Include="IikoBack\Dto\BrdDataRequest.cs" />
+    <Compile Include="IikoBack\Dto\BrdDataResponse.cs" />
+    <Compile Include="IikoBack\Dto\BuildReportRequest.cs" />
+    <Compile Include="IikoBack\Dto\BuildReportResult.cs" />
+    <Compile Include="IikoBack\Dto\CreateCustomerRequest.cs" />
+    <Compile Include="IikoBack\Dto\Customer.cs" />
+    <Compile Include="IikoBack\Dto\DataItem.cs" />
+    <Compile Include="IikoBack\Dto\DateElement.cs" />
+    <Compile Include="IikoBack\Dto\DateFilter.cs" />
+    <Compile Include="IikoBack\Dto\Filters.cs" />
+    <Compile Include="IikoBack\Dto\GetCustomerByIdRequest.cs" />
+    <Compile Include="IikoBack\Dto\GroupByRowField.cs" />
+    <Compile Include="IikoBack\Dto\IikoBizInfo.cs" />
+    <Compile Include="IikoBack\Dto\IncludeValue.cs" />
+    <Compile Include="IikoBack\Dto\IObject.cs" />
+    <Compile Include="IikoBack\Dto\Phone.cs" />
+    <Compile Include="IikoBack\Dto\ReportRow.cs" />
+    <Compile Include="IikoBack\Dto\RequestBase.cs" />
+    <Compile Include="IikoBack\Dto\Response.cs" />
+    <Compile Include="IikoBack\Dto\ServerInfo.cs" />
+    <Compile Include="IikoBack\Dto\Val.cs" />
+    <Compile Include="IikoBack\RestoService.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="Serialization\ISerializer.cs" />
+    <Compile Include="Serialization\SerializationType.cs" />
+    <Compile Include="Serialization\SerializerImpl.cs" />
+    <Compile Include="Serialization\Utf8StringWriter.cs" />
+    <Compile Include="Services\CloudApiService.cs" />
+    <Compile Include="Services\DirectoryListParser.cs" />
+    <Compile Include="Services\Dto\AccessTokenRequest.cs" />
+    <Compile Include="Services\Dto\AccessTokenResponse.cs" />
+    <Compile Include="Services\Dto\Card.cs" />
+    <Compile Include="Services\Dto\Category.cs" />
+    <Compile Include="Services\Dto\CategoryForCustomerRequest.cs" />
+    <Compile Include="Services\Dto\CustomerInfo.cs" />
+    <Compile Include="Services\Dto\CustomerRequest.cs" />
+    <Compile Include="Services\Dto\CustomerToProgramRequest.cs" />
+    <Compile Include="Services\Dto\DeleteCardFromCustomerRequest.cs" />
+    <Compile Include="Services\Dto\EmptyResponse.cs" />
+    <Compile Include="Services\Dto\ErrorResponse.cs" />
+    <Compile Include="Services\Dto\GetOrganizationsRequest.cs" />
+    <Compile Include="Services\Dto\GetProgramsRequest.cs" />
+    <Compile Include="Services\Dto\GetProgramsResponse.cs" />
+    <Compile Include="Services\Dto\GuestCategoriesResponse.cs" />
+    <Compile Include="Services\Dto\GuestCategory.cs" />
+    <Compile Include="Services\Dto\IdResponse.cs" />
+    <Compile Include="Services\Dto\Organization.cs" />
+    <Compile Include="Services\Dto\OrganizationRequest.cs" />
+    <Compile Include="Services\Dto\OrganizationsResponse.cs" />
+    <Compile Include="Services\Dto\SearchCustomerByCardRequest.cs" />
+    <Compile Include="Services\Dto\SearchCustomerByPhoneRequest.cs" />
+    <Compile Include="Services\Dto\SearchCustomerRequest.cs" />
+    <Compile Include="Services\Dto\UserWalletIdResponse.cs" />
+    <Compile Include="Services\FtpService.cs" />
+    <Compile Include="Xml\CheqTransaction.cs" />
+    <Compile Include="Xml\DayTransaction.cs" />
+    <Compile Include="Xml\ExportTransaction.cs" />
+    <Compile Include="Xml\Payment.cs" />
+    <Compile Include="Xml\PaymentBase.cs" />
+    <Compile Include="Xml\TotalPayment.cs" />
+    <Compile Include="Xml\TransactionBase.cs" />
+    <Compile Include="Xml\XmlCustomerRoot.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="packages.config" />
+  </ItemGroup>
+  <ItemGroup />
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

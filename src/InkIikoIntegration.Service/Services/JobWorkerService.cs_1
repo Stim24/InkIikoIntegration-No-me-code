@@ -1,0 +1,1146 @@
+﻿using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Net;
+using System.Threading.Tasks;
+
+using System.Web.Http.Results;
+using System.Web.Http;
+
+using log4net;
+
+using InkIikoIntegration.Core.Extensions;
+using InkIikoIntegration.Core.Configuration;
+
+using InkIikoIntegration.Core.Services.Dto;
+using InkIikoIntegration.Core.Services;
+using InkIikoIntegration.Core.Xml;
+
+using System.Collections.Generic;
+using System.Configuration;
+using System.IO;
+using InkIikoIntegration.Core.Async;
+using System.Threading;
+using InkIikoIntegration.Core.IikoBack;
+using InkIikoIntegration.Core.IikoBack.Dto;
+
+namespace InkIikoIntegration.Service.Services
+{
+    public class JobWorkerService : IDisposable
+    {
+        private readonly ILog _log;
+
+        private readonly ServiceConfiguration _configuration;
+        private readonly FtpService _ftpService;
+        private readonly CloudApiService _cloudApiService;
+        private readonly RestoService _restoService;
+        private Configuration _config;
+
+
+        private Thread _thread;
+        private SimpleThreadState _threadState = SimpleThreadState.StandBy;
+        private static readonly object _syncThreadObject = new object();
+        private readonly ManualResetEvent _threadEvent = new ManualResetEvent(false);
+
+        private static object _syncBusyObject = new object();
+
+
+        public static object _syncObject = new object();
+
+        public JobWorkerService(ServiceConfiguration configuration, FtpService ftpService, CloudApiService cloudApiService, RestoService restoService)
+        {
+            _log = LogManager.GetLogger(typeof(JobWorkerService));
+            _configuration = configuration;
+
+            _restoService = restoService;
+            _ftpService = ftpService;
+            _cloudApiService = cloudApiService;
+
+            _config = ConfigurationManager.OpenExeConfiguration(ConfigurationUserLevel.None);
+        }
+
+        public void Start()
+        {
+            _threadState = SimpleThreadState.Ready;
+            _thread = new Thread(ThreadFunc);
+            _thread.IsBackground = true;
+            _thread.Start();
+        }
+
+        public void Stop()
+        {
+            TerminateThread();
+        }
+
+        private void ThreadFunc(object @object)
+        {
+            while (_threadState != SimpleThreadState.Terminated)
+            {
+                if (_threadState == SimpleThreadState.Ready)
+                {
+                    lock (_syncThreadObject)
+                    {
+                        
+                        DoWork();
+                    }
+
+                    Thread.Sleep(10000);
+                    continue;
+                }
+                //Thread.Sleep(20000);
+            }
+            _threadEvent.Set();
+        }
+
+
+        private void DoWork()
+        {
+            try
+            {
+                DateTime now = DateTime.Now;
+                _log.Debug($"Start worker function => {now}");
+                WorkCustomersLoadPoints();//todo
+                WorkShiftReportLoadPoint();//todo
+            }
+            catch (Exception e)
+            {
+                _log.Error(e);
+                throw;
+            }
+        }
+
+
+        private bool IsBusy()
+        {
+            lock (_syncBusyObject)
+            {
+                ServiceConfigurationSection config =
+                    (ServiceConfigurationSection)_config.GetSection("service-config");
+
+                if (config.CustomerLoadPoints == null)
+                {
+                    return false;
+                }
+
+                var poins = config.CustomerLoadPoints.OrderBy(x => x.Order).ToList();
+                if (poins.Any() == false)
+                {
+                    return false;
+                }
+
+                if (poins.Any(x => x.Busy))
+                {
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+
+        private void WorkCustomersLoadPoints()
+        {
+
+            ServiceConfigurationSection config =
+                (ServiceConfigurationSection)_config.GetSection("service-config");
+
+            DateTime now = DateTime.Now;
+            
+            if (config.CustomerLoadPoints == null)
+            {
+                return;
+            }
+
+            var poins = config.CustomerLoadPoints.OrderBy(x=>x.Order).ToList();
+            if (poins.Any() == false)
+            {
+                return;
+            }
+
+            if (IsBusy())
+            {
+                return;
+            }
+
+            foreach (var p in poins)
+            {
+                TimeSpan nowTimeSpan = new TimeSpan(now.Hour, now.Minute, now.Second);
+
+                if (nowTimeSpan < p.Time)
+                {
+                    continue;
+                }
+
+                if (p.Complete && p.CompleteDateTime.HasValue && p.CompleteDateTime.Value.Date == now.Date)
+                {
+                    continue;
+                }
+
+
+                lock (_syncBusyObject)
+                {
+                    p.Busy = true;
+                    p.CompleteDateTime = null;
+                    p.Complete = false;
+                }
+
+                _config.Save(ConfigurationSaveMode.Modified);
+                ConfigurationManager.RefreshSection("service-config");
+
+                Task<string> task = SyncCustomers();
+                task.ContinueWith(task1 =>
+                {
+                    lock (_syncBusyObject)
+                    {
+                        p.Busy = false;
+                        p.CompleteDateTime = DateTime.Now;
+                        p.Complete = true;
+                    }
+
+                    _config.Save(ConfigurationSaveMode.Modified);
+                    ConfigurationManager.RefreshSection("service-config");
+                });
+            }
+
+        }
+
+        private void WorkShiftReportLoadPoint()
+        {
+            ServiceConfigurationSection config =
+                (ServiceConfigurationSection)_config.GetSection("service-config");
+
+            DateTime now = DateTime.Now;
+
+            var p = config.ShiftReportLoadPoint;
+
+            if (p == null)
+            {
+                return;
+            }
+
+            if (p.Busy)
+            {
+                return;
+            }
+
+            TimeSpan nowTimeSpan = new TimeSpan(now.Hour, now.Minute, now.Second);
+
+            if (nowTimeSpan < p.Time)
+            {
+                return;
+            }
+
+            if (p.Complete && p.CompleteDateTime.HasValue && p.CompleteDateTime.Value.Date == now.Date)
+            {
+                return;
+            }
+
+            lock (_syncBusyObject)
+            {
+                p.Busy = true;
+                p.CompleteDateTime = null;
+                p.Complete = false;
+            }
+
+            _config.Save(ConfigurationSaveMode.Modified);
+            ConfigurationManager.RefreshSection("service-config");
+
+            Task<string> task = PopulateReportDay();
+            task.ContinueWith(task1 =>
+            {
+                lock (_syncBusyObject)
+                {
+                    p.Busy = false;
+                    p.CompleteDateTime = DateTime.Now;
+                    p.Complete = true;
+                }
+
+                _config.Save(ConfigurationSaveMode.Modified);
+                ConfigurationManager.RefreshSection("service-config");
+            });
+
+        }
+
+        private void TerminateThread()
+        {
+            lock (_syncThreadObject)
+            {
+                if (_thread != null && _thread.IsAlive)
+                {
+                    if (_threadState != SimpleThreadState.Terminated)
+                    {
+                        _threadState = SimpleThreadState.Terminated;
+                        _threadEvent.WaitOne();
+                    }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            TerminateThread();
+        }
+
+        public async Task<string> PopulateReportSummary(DateTime fromDateTime, DateTime toDateTime)
+        {
+            Stopwatch stopwatch = new Stopwatch();
+
+            try
+            {
+                _log.Info($"Обработка суточного отчёта => from:{fromDateTime}, to:{toDateTime}");
+                var currentCustomers = _ftpService.GetCurrentCustomers();
+                _log.Info($"Получение списка текущих клиетов, получено {currentCustomers.Count} строк");
+
+                var request = BuildReportRequest.CreateRequest(fromDateTime, toDateTime);
+
+                _log.Info($"Получение отчёта по продажам с {fromDateTime} по {toDateTime}");
+
+                var records = await _restoService.GetReportRecords(request);
+
+                _log.Info($"Группировка отчёта по номеру карты");
+
+                var cardGroup = records.GroupBy(g => g.CustomerCard);
+
+
+                ExportTransaction export = new ExportTransaction() { ExportTime = DateTime.Now };
+                export.Transactions = new List<TransactionBase>();
+
+                _log.Info($"Группировка строк, count => {records.Count}");
+
+                foreach (var kvp in cardGroup)
+                {
+                    string card = kvp.Key;
+                    _log.Info($"Поиск клиета по номеру карты {card} в локальной БД");
+
+                    if (string.IsNullOrEmpty(card))
+                    {
+                        _log.Info($"Пропускаем позицию заказа => Пустая карта клиента");
+                        continue;
+                    }
+
+                    var customer = currentCustomers.FirstOrDefault(x => x.Code.Trim().ToUpper() == card.Trim().ToUpper());
+                    //var customer = currentCustomers.Employees.FirstOrDefault();
+                    if (customer == null)
+                    {
+                        _log.Warn($"Пропускаем позицию заказа =>  Клиент с картой {card} не нейден в локальной БД");
+                        continue;
+                    }
+
+                    _log.Info($"Клиент по номеру карты {card} найден, CustomerUid => {customer.CustomerUid}");
+
+                    DayTransaction transaction = new DayTransaction();
+                    transaction.GuidINK = customer.CustomerUid;
+                    transaction.ClientName = $"{customer.LastName} {customer.Name} {customer.MiddleName}";
+                    transaction.ClientCard = $"{customer.Code.Trim()}";
+                    transaction.ClientCode = $"{customer.Code.Trim()}";
+
+                    transaction.Status = 1;
+
+                    decimal totalSum = kvp.Sum(x => x.Sum);
+                    decimal sum0 = kvp.Where(x =>
+                        string.IsNullOrEmpty(x.DishCategory) == false &&
+                        x.DishCategory.ToUpper() == _configuration.DishCategory0.ToUpper()).Sum(x => x.Sum);
+
+                    decimal sum1 = kvp.Where(x =>
+                        string.IsNullOrEmpty(x.DishCategory) == false &&
+                        x.DishCategory.ToUpper() == _configuration.DishCategory1.ToUpper()).Sum(x => x.Sum);
+
+                    Payment p0 = new Payment() { Amount = totalSum};
+                    Payment p1 = new Payment() { General = sum0, TypeName = _configuration.DishCategory0, TypeCode = "SUM0" };
+                    Payment p2 = new Payment() { Produce = sum1, TypeName = _configuration.DishCategory1, TypeCode = "SUM1" };
+
+                    transaction.PaymentMethods.AddRange(new List<Payment>() { p0, p1, p2 });
+                    export.Transactions.Add(transaction);
+                }
+
+                string fileName = $"{DateTime.Now.ToString("dd-MM-yyyy")}_{_configuration.OrganizationOgrn}.xml";
+
+                _ftpService.UploadShiftFile(export, fileName);
+
+                stopwatch.Stop();
+
+                string message = $"Выгрузка транзакций за смену успешно завершена, затраченное время => {stopwatch.Elapsed}";
+                _log.Info(message);
+                return message;
+
+            }
+            catch (Exception e)
+            {
+                _log.Error(e);
+                throw;
+            }
+        }
+
+        public async Task<string> PopulateReportDay()
+        {
+            DateTime date0 = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day);
+            DateTime date1 = date0.AddDays(1);
+
+
+            lock (_syncObject)
+            {
+                return PopulateReport(date0, date1).Result;
+            }
+        }
+
+        public async Task<string> PopulateReport(DateTime fromDateTime, DateTime toDateTime)
+        {
+            Stopwatch stopwatch = new Stopwatch();
+
+            try
+            {
+                _log.Info($"Обработка отчёта => from:{fromDateTime}, to:{toDateTime}");
+
+                stopwatch.Start();
+
+                var currentCustomers = _ftpService.GetCurrentCustomers();
+                _log.Info($"Получение списка текущих клиетов, получено {currentCustomers.Count} строк");
+
+
+                var request = BuildReportRequest.CreateRequest(fromDateTime, toDateTime);
+
+                _log.Info($"Получение отчёта по продажам с {fromDateTime} по {toDateTime}");
+
+                var records = await _restoService.GetReportRecords(request);
+
+                _log.Info($"Получение отчёта по продажам с {fromDateTime} по {toDateTime}, получено строк => {records.Count}");
+
+                _log.Info($"Группировка отчёта по номеру заказа");
+
+                var orderNumGroup = records.GroupBy(g => g.OrderNumber);
+
+                _log.Info($"Группировка строк, count => {records.Count}");
+
+
+                string fileName = $"{DateTime.Now.ToString("dd_MM_yyyy_HH_mm")}_{_configuration.OrganizationOgrn}";
+
+                string dir = Guid.NewGuid().ToString();
+
+                foreach (var kvp in orderNumGroup)
+                {
+                    string orderNum = kvp.Key;
+
+                    _log.Info($"Обработка заказа: {orderNum}");
+
+
+                    foreach (var item in kvp)
+                    {
+                        string card = item.CustomerCard;
+
+
+                        if (string.IsNullOrEmpty(card))
+                        {
+                            _log.Info($"Пропускаем позицию заказа => Пустая карта клиента");
+                            continue;
+                        }
+
+                        _log.Info($"Поиск клиета по номеру карты {card} в локальной БД....");
+
+
+                        var customer = currentCustomers.FirstOrDefault(x => x.Code.Trim().ToUpper() == card.Trim().ToUpper());
+                        //var customer = currentCustomers.Employees.FirstOrDefault();
+                        if (customer == null)
+                        {
+                            _log.Warn($"Пропускаем позицию заказа => Клиент c картой {card} не найден в локальной БД");
+                            continue;
+                        }
+
+                        _log.Info($"Клиент по номеру карты {card} найден, CustomerUid => {customer.CustomerUid}");
+
+
+                        ExportTransaction export = new ExportTransaction() { ExportTime = DateTime.Now};
+                        export.Transactions = new List<TransactionBase>();
+
+                        CheqTransaction transaction = new CheqTransaction();
+                        transaction.GuidINK = customer.EmployeeUid;
+                        transaction.Number = orderNum;
+                        transaction.ClientName = $"{customer.LastName} {customer.Name} {customer.MiddleName}";
+                        transaction.ClientCard = $"{customer.Code.Trim()}";
+                        transaction.ClientCode = $"{customer.Code.Trim()}";
+                        transaction.Status = 1;
+
+                        decimal totalSum = kvp.Sum(x => x.Sum);
+                        decimal sum0 = kvp.Where(x =>
+                            string.IsNullOrEmpty(x.DishCategory) == false &&
+                            x.DishCategory.ToUpper() == _configuration.DishCategory0.ToUpper()).Sum(x => x.Sum);
+
+                        decimal sum1 = kvp.Where(x =>
+                            string.IsNullOrEmpty(x.DishCategory) == false &&
+                            x.DishCategory.ToUpper() == _configuration.DishCategory1.ToUpper()).Sum(x => x.Sum);
+
+
+                        Payment p0 = new Payment() { Amount = totalSum};
+                        Payment p1 = new Payment() { General = sum0, TypeName = _configuration.DishCategory0, TypeCode = "SUM0" };
+                        Payment p2 = new Payment() { Produce = sum1, TypeName = _configuration.DishCategory1, TypeCode = "SUM1" };
+
+                        transaction.PaymentMethods.AddRange(new List<Payment>() { p0, p1, p2 });
+                        transaction.Ogrn = _configuration.OrganizationOgrn;
+                        transaction.OrganizationName = item.OrganizationName;
+                        transaction.UnitName = item.UnitName;
+                        transaction.FiscalChequeNumber = item.FiscalChequeNumber;
+                        transaction.CashRegisterCode = item.CashRegisterNumber;
+                        transaction.СashregisterName = item.CashRegisterName;
+                        transaction.Date = item.CloseTime.ToString("dd.MM.yyyy HH:mm:ss"); //todo
+                        transaction.Shift = item.ShiftNumber;
+                        transaction.GuidTrans = $"{item.CashRegisterNumber}_{item.ShiftNumber}_{item.OrderNumber}";
+                        export.Transactions.Add(transaction);
+
+                        string orderNumFile =
+                            $"{item.CashRegisterNumber}_{item.ShiftNumber}_{item.OrderNumber}_{_configuration.OrganizationOgrn}.xml";
+
+                        _ftpService.AddFile(dir, orderNumFile, export);
+                        //_ftpService.UploadShiftFile(export, orderNumFile);
+                    }
+                }
+
+                _ftpService.ZipFiles(dir, fileName);
+
+                stopwatch.Stop();
+
+                string message =
+                    $"Выгрузка транзакций за смену успешно завершена, затраченное время => {stopwatch.Elapsed}";
+                _log.Info(message);
+                return message;
+
+            }
+            catch (Exception e)
+            {
+                _log.Error(e);
+                throw;
+            }
+        }
+
+        public async Task<string> SyncCustomers()
+        {
+            Stopwatch stopwatch = new Stopwatch();
+            XmlCustomerFile file = null;
+            try
+            {
+                stopwatch.Start();
+
+                _log.Info("Начало синхронизации гостей");
+                file = _ftpService.DiffCustomers();
+                _log.Info($"Список гостей получен, count {file.Employees.Count}");
+
+                for (int i = 0; i < file.Employees.Count; i++)
+                {
+                    XmlCustomerFile.Employee employee = file.Employees[i];
+
+                    var now = DateTime.Now;
+
+                    string track = file.Employees[i].PassNumber;
+                    string cardNumber = employee.Code.Trim();
+                    DateTime dismissDate = file.Employees[i].DismissDate;
+
+                    _log.Debug($"{i}.{Environment.NewLine}{file.Employees[i]}");
+                    CustomerInfo customerInfo = null;
+
+                    try
+                    {
+                        customerInfo =
+                            await _cloudApiService.SearchCustomerByCardNumber(_configuration.OrganizationId,
+                                cardNumber);
+                    }
+                    catch (Exception e)
+                    {
+                        _log.Info(e);
+                    }
+
+                    if (dismissDate > DateTime.MinValue && now >= dismissDate)
+                    {
+
+                        _log.Info($"Наступила дата увольнения, ищём гостя по коду: {cardNumber}");
+
+                        if (customerInfo != null)
+                        {
+                            _log.Info(
+                                $"Гость по cardNumber: {cardNumber} найден. UserData:{customerInfo.UserData}, Phone:{customerInfo.Phone}.");
+
+                            if (customerInfo.Cards != null && customerInfo.Cards.Any())
+                            {
+                                _log.Debug($"Карты гостя =>");
+                                foreach (var card in customerInfo.Cards)
+                                {
+                                    _log.Debug($"{card}");
+
+                                    try
+                                    {
+                                        await _cloudApiService.DeleteCardFromCustomer(_configuration.OrganizationId,
+                                            customerInfo.Id, card.Track);
+
+                                        _log.Debug($"Карта {card.Id}, отвязана от клиента");
+                                    }
+                                    catch (Exception e)
+                                    {
+                                        _log.Error(e);
+                                    }
+                                }
+                            }
+
+                            try
+                            {
+                                if (customerInfo.Categories == null ||
+                                    customerInfo.Categories.Any(x => x.Id == _configuration.DismissCategoryId) == false)
+                                {
+                                    CategoryForCustomerRequest categoryForCustomerRequest =
+                                        new CategoryForCustomerRequest()
+                                        {
+                                            OrganizationId = _configuration.OrganizationId
+                                        };
+                                    categoryForCustomerRequest.CustomerId = customerInfo.Id;
+                                    categoryForCustomerRequest.CategoryId = _configuration.DismissCategoryId;
+                                    _cloudApiService.AddCategoryForCustomer(categoryForCustomerRequest).Wait();
+
+                                    _log.Info($"Установка категории уволенные для гостя => успех");
+                                }
+
+                            }
+                            catch (Exception e)
+                            {
+                                _log.Error(e);
+                            }
+                        }
+                        else
+                        {
+                            _log.Warn($"Гость по cardNumber: {cardNumber} не найден.");
+                        }
+
+                        _log.Info("Обработка удаления завершена");
+                        continue;
+                    }
+
+
+                    if (string.IsNullOrEmpty(track))
+                    {
+                        _log.Info($"Номер пропуска гостя пустой, переходим к следующему гостю.");
+                        continue;
+                    }
+
+                    //https://api-ru.iiko.services/#tag/Customers/paths/~1api~11~1loyalty~1iiko~1customer~1info/post
+                    string customerId;
+                    CustomerRequest customerRequest = new CustomerRequest();
+
+                    var @stingObject = employee.SerializeObject();
+
+                    string phone = string.Empty;
+
+                    CustomerInfo extUser = null;
+
+                    for (int j = 0; j < 10; j++)
+                    {
+                        string rnd7 = RandomDigits(7);
+                        phone = $"+7100{rnd7}";
+                        _log.Info($"Сгенерированный телефон => {phone}");
+
+                        try
+                        {
+                            extUser = _cloudApiService.SearchCustomerByPhone(_configuration.OrganizationId, phone)
+                                .Result;
+                        }
+                        catch (Exception e)
+                        {
+                            _log.Info($"Ошибка поиска пользователя по телефону => {e}");
+                        }
+
+                        if (extUser == null)
+                        {
+                            break;
+                        }
+                    }
+
+                    string passNumber = file.Employees[i].PassNumber;
+                    _log.Info($"Оригинальный номер пропуска => {passNumber}");
+                    string t = passNumber.PadLeft(10, '0');
+                    _log.Info($"Новый номер пропуска => {t}");
+
+                    if (customerInfo == null)
+                    {
+                        customerRequest.Phone = phone;
+                        _log.Info($"Создание нового гостя, Phone=> {customerRequest.Phone}");
+                        customerRequest.CardTrack = t;
+                        customerRequest.Name = file.Employees[i].Name;
+                        customerRequest.SurName = file.Employees[i].LastName;
+                        customerRequest.MiddleName = file.Employees[i].MiddleName;
+                        customerRequest.ShouldReceivePromoActionsInfo = true;
+                        customerRequest.CardNumber = file.Employees[i].Code.Trim();
+                        customerRequest.OrganizationId = _configuration.OrganizationId;
+                        customerRequest.UserData = System.Security.SecurityElement.Escape(@stingObject);
+                    }
+                    else
+                    {
+                        customerId = customerInfo.Id;
+                        _log.Info($"Обновление гостя =>  {customerId}, phone {customerInfo.Phone}");
+                        customerRequest.CardTrack = t;
+                        customerRequest.Name = file.Employees[i].Name;
+                        customerRequest.SurName = file.Employees[i].LastName;
+                        customerRequest.MiddleName = file.Employees[i].MiddleName;
+                        customerRequest.ShouldReceivePromoActionsInfo = true;
+                        customerRequest.CardNumber = file.Employees[i].Code.Trim();
+                        customerRequest.OrganizationId = _configuration.OrganizationId;
+                        customerRequest.Phone = customerInfo.Phone;
+                        customerRequest.UserData = System.Security.SecurityElement.Escape(@stingObject);
+
+
+                        if (customerInfo.Cards != null)
+                        {
+                            var extCard = customerInfo.Cards.FirstOrDefault(x =>
+                                x.Number.ToUpper() == file.Employees[i].Code.Trim().ToUpper());
+                            if (extCard != null && extCard.Track.ToUpper() != t.ToUpper())
+                            {
+                                _log.Info(
+                                    $"К гостю привязана карта с номером =>  {extCard.Number} и треком {extCard.Track}. Удаляем..");
+
+                                try
+                                {
+                                    _cloudApiService.DeleteCardFromCustomer(_configuration.OrganizationId, customerId,
+                                        extCard.Track).Wait();
+
+                                    _log.Info(
+                                        $"карта с номером =>  {extCard.Number} и треком {extCard.Track} успешно удалена");
+                                }
+                                catch (Exception e)
+                                {
+                                    _log.Warn(e);
+                                }
+                            }
+                        }
+
+                    }
+
+                    var r = await _cloudApiService.CreateOrUpdateCustomer(customerRequest);
+                    customerId = r.Id;
+                    try
+                    {
+                        try
+                        {
+
+                            CustomerToProgramRequest request = new CustomerToProgramRequest()
+                            {
+                                OrganizationId = _configuration.OrganizationId
+                            };
+                            request.CustomerId = customerId;
+                            request.ProgramId = _configuration.ProgramId;
+                            var c2p = await _cloudApiService.AddCustomerToProgram(request);
+                            _log.Info($"Добавление гостя к программе => {c2p.UserWalletId}");
+
+                        }
+                        catch (Exception e)
+                        {
+                            _log.Warn(e);
+                        }
+
+                        try
+                        {
+                            if (customerInfo == null || customerInfo.Categories == null ||
+                                customerInfo.Categories.Any(x => x.Id == _configuration.GuestCategoryId) == false)
+                            {
+                                CategoryForCustomerRequest categoryForCustomerRequest = new CategoryForCustomerRequest()
+                                {
+                                    OrganizationId = _configuration.OrganizationId
+                                };
+                                categoryForCustomerRequest.CustomerId = customerId;
+                                categoryForCustomerRequest.CategoryId = _configuration.GuestCategoryId;
+                                var acc = await _cloudApiService.AddCategoryForCustomer(categoryForCustomerRequest);
+
+                                _log.Info($"Установка категории для гостя => успех");
+
+                            }
+
+                        }
+                        catch (Exception e)
+                        {
+                            _log.Warn(e);
+                        }
+
+
+                        try
+                        {
+                            if (customerInfo != null && customerInfo.Categories != null &&
+                                customerInfo.Categories.Any(x => x.Id == _configuration.DismissCategoryId))
+                            {
+                                CategoryForCustomerRequest removeCategoryForCustomerRequest =
+                                    new CategoryForCustomerRequest()
+                                    {
+                                        OrganizationId = _configuration.OrganizationId
+                                    };
+                                removeCategoryForCustomerRequest.CustomerId = customerId;
+                                removeCategoryForCustomerRequest.CategoryId = _configuration.DismissCategoryId;
+                                await _cloudApiService.DeleteCategoryForCustomer(removeCategoryForCustomerRequest);
+
+                                _log.Info($"Удаление гостя из группы уволенные => успех");
+
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.Warn(ex);
+                        }
+
+                    }
+                    catch (AggregateException e)
+                    {
+                        _log.Error(e);
+                        throw;
+                    }
+                }
+
+                File.Replace(file.TmpFilePath, file.FilePath, null, true);
+
+
+                stopwatch.Stop();
+
+                string message = $"Синхронизация гостей успешно завершена, затраченное время => {stopwatch.Elapsed}";
+                _log.Info(message);
+                return message;
+            }
+            catch (Exception e)
+            {
+                _log.Error("Ошибка синхронизации списка гостей", e);
+                throw;
+            }
+
+            finally
+            {
+                //if (file != null)
+                //{
+                //    File.Delete(file.TmpFilePath);
+                //}
+            }
+        }
+
+        public async Task<string> SyncAllCustomers()
+        {
+            Stopwatch stopwatch = new Stopwatch();
+            XmlCustomerFile file = null;
+            ServiceConfigurationSection config =
+                (ServiceConfigurationSection)_config.GetSection("service-config");
+            string currentCustomerCode = string.Empty;
+            string lastCustomerCode = config.LastCustomerCode;
+            try
+            {
+                stopwatch.Start();
+
+                _log.Info($"Начало синхронизации гостей.LastCustomerCode =>{lastCustomerCode}");
+                file = _ftpService.DownloadCustomers();
+                _log.Info($"Список гостей получен, count {file.Employees.Count}");
+
+                int k = 0;
+
+                if (string.IsNullOrEmpty(lastCustomerCode) == false)
+                {
+                    _log.Debug($"Начало синхронизации гостей.LastCustomerCode => {lastCustomerCode}, поиск гостя по коду");
+                    var empl = file.Employees.FirstOrDefault(x => x.Code.Trim() == lastCustomerCode.Trim());
+                    if (empl != null)
+                    {
+                        var index = file.Employees.IndexOf(empl);
+                        _log.Debug($"Гость найден => {empl.LastName}, находим его индекс => {index}");
+                        if (index >= 0)
+                        {
+                            k = index;
+                        }
+                    }
+                }
+
+                for (int i = k; i < file.Employees.Count; i++)
+                {
+                    XmlCustomerFile.Employee employee = file.Employees[i];
+                    currentCustomerCode = employee.Code.Trim();
+
+                    var now = DateTime.Now;
+
+                    string track = file.Employees[i].PassNumber;
+                    string cardNumber = employee.Code.Trim();
+                    DateTime dismissDate = file.Employees[i].DismissDate;
+
+                    _log.Debug($"{i}.{Environment.NewLine}{file.Employees[i]}");
+                    CustomerInfo customerInfo = null;
+
+                    try
+                    {
+                        customerInfo =
+                            await _cloudApiService.SearchCustomerByCardNumber(_configuration.OrganizationId,
+                                cardNumber);
+                    }
+                    catch (Exception e)
+                    {
+                        _log.Info(e);
+                    }
+
+                    if (dismissDate > DateTime.MinValue && now >= dismissDate)
+                    {
+
+                        _log.Info($"Наступила дата увольнения, ищём гостя по коду: {cardNumber}");
+
+                        if (customerInfo != null)
+                        {
+                            _log.Info(
+                                $"Гость по cardNumber: {cardNumber} найден. UserData:{customerInfo.UserData}, Phone:{customerInfo.Phone}.");
+
+                            if (customerInfo.Cards != null && customerInfo.Cards.Any())
+                            {
+                                _log.Debug($"Карты гостя =>");
+                                foreach (var card in customerInfo.Cards)
+                                {
+                                    _log.Debug($"{card}");
+
+                                    try
+                                    {
+                                        await _cloudApiService.DeleteCardFromCustomer(_configuration.OrganizationId,
+                                            customerInfo.Id, card.Track);
+
+                                        _log.Debug($"Карта {card.Id}, отвязана от клиента");
+                                    }
+                                    catch (Exception e)
+                                    {
+                                        _log.Error(e);
+                                    }
+                                }
+                            }
+
+                            try
+                            {
+                                if (customerInfo.Categories == null ||
+                                    customerInfo.Categories.Any(x => x.Id == _configuration.DismissCategoryId) == false)
+                                {
+                                    CategoryForCustomerRequest categoryForCustomerRequest =
+                                        new CategoryForCustomerRequest()
+                                        {
+                                            OrganizationId = _configuration.OrganizationId
+                                        };
+                                    categoryForCustomerRequest.CustomerId = customerInfo.Id;
+                                    categoryForCustomerRequest.CategoryId = _configuration.DismissCategoryId;
+                                    _cloudApiService.AddCategoryForCustomer(categoryForCustomerRequest).Wait();
+
+                                    _log.Info($"Установка категории уволенные для гостя => успех");
+                                }
+
+                            }
+                            catch (Exception e)
+                            {
+                                _log.Error(e);
+                            }
+                        }
+                        else
+                        {
+                            _log.Warn($"Гость по cardNumber: {cardNumber} не найден.");
+                        }
+
+                        _log.Info("Обработка удаления завершена");
+                        continue;
+                    }
+
+
+                    if (string.IsNullOrEmpty(track))
+                    {
+                        _log.Info($"Номер пропуска гостя пустой, переходим к следующему гостю.");
+                        continue;
+                    }
+
+                    //https://api-ru.iiko.services/#tag/Customers/paths/~1api~11~1loyalty~1iiko~1customer~1info/post
+                    string customerId;
+                    CustomerRequest customerRequest = new CustomerRequest();
+
+                    var @stingObject = employee.SerializeObject();
+
+                    string phone = string.Empty;
+
+                    CustomerInfo extUser = null;
+
+                    for (int j = 0; j < 10; j++)
+                    {
+                        string rnd7 = RandomDigits(7);
+                        phone = $"+7100{rnd7}";
+                        _log.Info($"Сгенерированный телефон => {phone}");
+
+                        try
+                        {
+                            extUser = _cloudApiService.SearchCustomerByPhone(_configuration.OrganizationId, phone)
+                                .Result;
+                        }
+                        catch (Exception e)
+                        {
+                            _log.Info($"Ошибка поиска пользователя по телефону => {e}");
+                        }
+
+                        if (extUser == null)
+                        {
+                            break;
+                        }
+                    }
+
+                    string passNumber = file.Employees[i].PassNumber;
+                    _log.Info($"Оригинальный номер пропуска => {passNumber}");
+                    string t = passNumber.PadLeft(10, '0');
+                    _log.Info($"Новый номер пропуска => {t}");
+
+                    if (customerInfo == null)
+                    {
+                        customerRequest.Phone = phone;
+                        _log.Info($"Создание нового гостя, Phone=> {customerRequest.Phone}");
+                        customerRequest.CardTrack = t;
+                        customerRequest.Name = file.Employees[i].Name;
+                        customerRequest.SurName = file.Employees[i].LastName;
+                        customerRequest.MiddleName = file.Employees[i].MiddleName;
+                        customerRequest.ShouldReceivePromoActionsInfo = true;
+                        customerRequest.CardNumber = file.Employees[i].Code.Trim();
+                        customerRequest.OrganizationId = _configuration.OrganizationId;
+                        customerRequest.UserData = System.Security.SecurityElement.Escape(@stingObject);
+                    }
+                    else
+                    {
+                        customerId = customerInfo.Id;
+                        _log.Info($"Обновление гостя =>  {customerId}, phone {customerInfo.Phone}");
+                        customerRequest.CardTrack = t;
+                        customerRequest.Name = file.Employees[i].Name;
+                        customerRequest.SurName = file.Employees[i].LastName;
+                        customerRequest.MiddleName = file.Employees[i].MiddleName;
+                        customerRequest.ShouldReceivePromoActionsInfo = true;
+                        customerRequest.CardNumber = file.Employees[i].Code.Trim();
+                        customerRequest.OrganizationId = _configuration.OrganizationId;
+                        customerRequest.Phone = customerInfo.Phone;
+                        customerRequest.UserData = System.Security.SecurityElement.Escape(@stingObject);
+
+
+                        if (customerInfo.Cards != null)
+                        {
+                            var extCard = customerInfo.Cards.FirstOrDefault(x =>
+                                x.Number.ToUpper() == file.Employees[i].Code.Trim().ToUpper());
+                            if (extCard != null && extCard.Track.ToUpper() != t.ToUpper())
+                            {
+                                _log.Info(
+                                    $"К гостю привязана карта с номером =>  {extCard.Number} и треком {extCard.Track}. Удаляем..");
+
+                                try
+                                {
+                                    _cloudApiService.DeleteCardFromCustomer(_configuration.OrganizationId, customerId,
+                                        extCard.Track).Wait();
+
+                                    _log.Info(
+                                        $"карта с номером =>  {extCard.Number} и треком {extCard.Track} успешно удалена");
+                                }
+                                catch (Exception e)
+                                {
+                                    _log.Warn(e);
+                                }
+                            }
+                        }
+
+                    }
+
+                    var r = await _cloudApiService.CreateOrUpdateCustomer(customerRequest);
+                    customerId = r.Id;
+                    try
+                    {
+                        try
+                        {
+
+                            CustomerToProgramRequest request = new CustomerToProgramRequest()
+                            {
+                                OrganizationId = _configuration.OrganizationId
+                            };
+                            request.CustomerId = customerId;
+                            request.ProgramId = _configuration.ProgramId;
+                            var c2p = await _cloudApiService.AddCustomerToProgram(request);
+                            _log.Info($"Добавление гостя к программе => {c2p.UserWalletId}");
+
+                        }
+                        catch (Exception e)
+                        {
+                            _log.Warn(e);
+                        }
+
+                        try
+                        {
+                            if (customerInfo == null || customerInfo.Categories == null ||
+                                customerInfo.Categories.Any(x => x.Id == _configuration.GuestCategoryId) == false)
+                            {
+                                CategoryForCustomerRequest categoryForCustomerRequest = new CategoryForCustomerRequest()
+                                {
+                                    OrganizationId = _configuration.OrganizationId
+                                };
+                                categoryForCustomerRequest.CustomerId = customerId;
+                                categoryForCustomerRequest.CategoryId = _configuration.GuestCategoryId;
+                                var acc = await _cloudApiService.AddCategoryForCustomer(categoryForCustomerRequest);
+
+                                _log.Info($"Установка категории для гостя => успех");
+
+                            }
+
+                        }
+                        catch (Exception e)
+                        {
+                            _log.Warn(e);
+                        }
+
+
+                        try
+                        {
+                            if (customerInfo != null && customerInfo.Categories != null &&
+                                customerInfo.Categories.Any(x => x.Id == _configuration.DismissCategoryId))
+                            {
+                                CategoryForCustomerRequest removeCategoryForCustomerRequest =
+                                    new CategoryForCustomerRequest()
+                                    {
+                                        OrganizationId = _configuration.OrganizationId
+                                    };
+                                removeCategoryForCustomerRequest.CustomerId = customerId;
+                                removeCategoryForCustomerRequest.CategoryId = _configuration.DismissCategoryId;
+                                await _cloudApiService.DeleteCategoryForCustomer(removeCategoryForCustomerRequest);
+
+                                _log.Info($"Удаление гостя из группы уволенные => успех");
+
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.Warn(ex);
+                        }
+
+                    }
+                    catch (AggregateException e)
+                    {
+                        _log.Error(e);
+                        throw;
+                    }
+                }
+
+                //File.Replace(file.TmpFilePath, file.FilePath, null, true);
+
+
+                stopwatch.Stop();
+
+                string message = $"Синхронизация гостей успешно завершена, затраченное время => {stopwatch.Elapsed}";
+                _log.Info(message);
+
+                config.LastCustomerCode = string.Empty;
+                return message;
+            }
+            catch (Exception e)
+            {
+                _log.Error("Ошибка синхронизации списка гостей", e);
+                string errorMsg = $"Ошибка синхронизации списка гостей {e.Message}";
+
+                config.LastCustomerCode = currentCustomerCode;
+                return errorMsg;
+            }
+
+            finally
+            {
+                _config.Save(ConfigurationSaveMode.Modified);
+                ConfigurationManager.RefreshSection("service-config");
+            }
+        }
+
+        private string RandomDigits(int length)
+        {
+
+            var random = new Random();
+            string s = string.Empty;
+            for (int i = 0; i < length; i++)
+            {
+                s = string.Concat(s, random.Next(10).ToString());
+            }
+            return s;
+        }
+    }
+}
