@@ -282,16 +282,7 @@ namespace InkIikoIntegration.Service.Services
                                   " не нейден в локальной БД";
                         _log.Warn(msg);
 
-                        try
-                        {
-                            var filename = Path.Combine("c:\\temp",
-                                $"warning_{DateTime.Now.ToString("yyyy-MM-dd")}.log");
-                            File.AppendAllText(filename, msg + Environment.NewLine);
-                        }
-                        catch (Exception e)
-                        {
-                            _log.Error("Error c:\\temp",e);
-                        }
+                        AddLog("PopulateReportSummary " + msg);
 
                         continue;
                     }
@@ -359,6 +350,20 @@ namespace InkIikoIntegration.Service.Services
             }
         }
 
+        private void AddLog(string msg)
+        {
+            try
+            {
+                var filename = Path.Combine("c:\\temp",
+                    $"warning_{DateTime.Now.ToString("yyyy-MM-dd")}.log");
+                File.AppendAllText(filename, msg + Environment.NewLine);
+            }
+            catch (Exception e)
+            {
+                _log.Error("Error c:\\temp", e);
+            }
+        }
+
         public async Task<string> PopulateReportDay()
         {
             DateTime date0 = new DateTime(DateTime.Now.Year, DateTime.Now.Month, DateTime.Now.Day);
@@ -408,8 +413,10 @@ namespace InkIikoIntegration.Service.Services
                                 x.Code.Trim().ToUpper() == card.Trim().ToUpper());
                         if (customer == null)
                         {
-                            _log.Warn("Пропускаем позицию заказа => Клиент c картой " + card +
-                                      " не найден в локальной БД");
+                            var msg = "Пропускаем позицию заказа => Клиент c картой " + card +
+                                      " не найден в локальной БД";
+                            _log.Warn(msg);
+                            AddLog("PopulateReport " + msg);
                             continue;
                         }
 
